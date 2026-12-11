@@ -114,8 +114,18 @@ class OneTouchConfigFlow(ConfigFlow, domain=DOMAIN):
             scanners = bluetooth.async_scanner_devices_by_address(
                 self.hass, self._address
             )
+            if self.source == SOURCE_RECONFIGURE:
+                # Keep an explicitly configured proxy when it is still reachable.
+                adapter = self._get_reconfigure_entry().data.get(CONF_ADAPTER)
+                for item in scanners:
+                    if item.scanner.source == adapter:
+                        return await self._start_connection(item)
+            for item in scanners:
+                if path := self._local_path(item):
+                    return await self._start_local_pairing(item.scanner.source, path)
             if len(scanners) == 1:
-                return await self._start_connection(scanners[0])
+                self._adapter = scanners[0].scanner.source
+                return await self.async_step_proxy()
             if scanners:
                 return await self.async_step_adapter()
             errors["base"] = "not_found"
@@ -156,21 +166,32 @@ class OneTouchConfigFlow(ConfigFlow, domain=DOMAIN):
         self, scanner_device: BluetoothScannerDevice
     ) -> ConfigFlowResult:
         self._adapter = scanner_device.scanner.source
+        if path := self._local_path(scanner_device):
+            return await self._start_local_pairing(self._adapter, path)
+        return await self.async_step_proxy()
+
+    @staticmethod
+    def _local_path(scanner_device: BluetoothScannerDevice) -> str | None:
+        """Find the BlueZ device path in a local scanner result."""
         details = scanner_device.ble_device.details
         if (
             isinstance(details, dict)
             and isinstance(path := details.get("path"), str)
             and path.startswith("/org/bluez/")
         ):
-            self._pairing = PairingSession(path)
-            self._pair_task = self.hass.async_create_background_task(
-                self._pairing.pair(), "Pair OneTouch glucose meter"
-            )
-            self._progress = self.hass.async_create_background_task(
-                self._pairing.wait_until_ready(), "Wait for OneTouch PIN"
-            )
-            return await self.async_step_pair()
-        return await self.async_step_proxy()
+            return path
+        return None
+
+    async def _start_local_pairing(self, adapter: str, path: str) -> ConfigFlowResult:
+        self._adapter = adapter
+        self._pairing = PairingSession(path)
+        self._pair_task = self.hass.async_create_background_task(
+            self._pairing.pair(), "Pair OneTouch glucose meter"
+        )
+        self._progress = self.hass.async_create_background_task(
+            self._pairing.wait_until_ready(), "Wait for OneTouch PIN"
+        )
+        return await self.async_step_pair()
 
     async def async_step_proxy(
         self, user_input: dict[str, str] | None = None
