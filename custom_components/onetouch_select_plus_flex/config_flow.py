@@ -3,14 +3,18 @@
 import asyncio
 import re
 
+from bleak.exc import BleakError
+from habluetooth.scanner_device import BluetoothScannerDevice
 import voluptuous as vol
 
 from homeassistant.components import bluetooth
 from homeassistant.config_entries import SOURCE_RECONFIGURE, ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_ADDRESS
 
+from .client import async_read_latest
 from .const import CONF_ADAPTER, DOMAIN, NAME, SERVICE_UUID
 from .pairing import PairingSession
+from .protocol import ProtocolError
 
 _MANUAL = "manual"
 _PIN = "pin"
@@ -110,28 +114,92 @@ class OneTouchConfigFlow(ConfigFlow, domain=DOMAIN):
             scanners = bluetooth.async_scanner_devices_by_address(
                 self.hass, self._address
             )
-            for scanner_device in scanners:
-                # Remote Bluetooth proxies expose different BLEDevice details.
-                details = scanner_device.ble_device.details
-                if (
-                    isinstance(details, dict)
-                    and isinstance(path := details.get("path"), str)
-                    and path.startswith("/org/bluez/")
-                ):
-                    self._adapter = scanner_device.scanner.source
-                    self._pairing = PairingSession(path)
-                    self._pair_task = self.hass.async_create_background_task(
-                        self._pairing.pair(), "Pair OneTouch glucose meter"
-                    )
-                    self._progress = self.hass.async_create_background_task(
-                        self._pairing.wait_until_ready(), "Wait for OneTouch PIN"
-                    )
-                    return await self.async_step_pair()
-            errors["base"] = "local_adapter_required" if scanners else "not_found"
+            if len(scanners) == 1:
+                return await self._start_connection(scanners[0])
+            if scanners:
+                return await self.async_step_adapter()
+            errors["base"] = "not_found"
 
         return self.async_show_form(
             step_id="confirm",
             description_placeholders={"name": self._meter_name},
+            errors=errors,
+        )
+
+    async def async_step_adapter(
+        self, user_input: dict[str, str] | None = None
+    ) -> ConfigFlowResult:
+        """Let the user choose the receiver used at the measurement location."""
+        scanners = {
+            item.scanner.source: item
+            for item in bluetooth.async_scanner_devices_by_address(
+                self.hass, self._address
+            )
+        }
+        if not scanners:
+            return await self.async_step_confirm({})
+        if user_input is not None:
+            if selection := scanners.get(user_input[CONF_ADAPTER]):
+                return await self._start_connection(selection)
+        return self.async_show_form(
+            step_id="adapter",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_ADAPTER, default=next(iter(scanners))
+                    ): vol.In({source: item.scanner.name for source, item in scanners.items()})
+                }
+            ),
+        )
+
+    async def _start_connection(
+        self, scanner_device: BluetoothScannerDevice
+    ) -> ConfigFlowResult:
+        self._adapter = scanner_device.scanner.source
+        details = scanner_device.ble_device.details
+        if (
+            isinstance(details, dict)
+            and isinstance(path := details.get("path"), str)
+            and path.startswith("/org/bluez/")
+        ):
+            self._pairing = PairingSession(path)
+            self._pair_task = self.hass.async_create_background_task(
+                self._pairing.pair(), "Pair OneTouch glucose meter"
+            )
+            self._progress = self.hass.async_create_background_task(
+                self._pairing.wait_until_ready(), "Wait for OneTouch PIN"
+            )
+            return await self.async_step_pair()
+        return await self.async_step_proxy()
+
+    async def async_step_proxy(
+        self, user_input: dict[str, str] | None = None
+    ) -> ConfigFlowResult:
+        """Verify GATT access through a proxy that has already bonded the meter."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            device = next(
+                (
+                    item.ble_device
+                    for item in bluetooth.async_scanner_devices_by_address(
+                        self.hass, self._address
+                    )
+                    if item.scanner.source == self._adapter
+                ),
+                None,
+            )
+            if device is None:
+                errors["base"] = "not_found"
+            else:
+                try:
+                    await async_read_latest(device)
+                except (BleakError, ProtocolError, TimeoutError, OSError):
+                    errors["base"] = "proxy_read_failed"
+                else:
+                    return self._finish()
+        return self.async_show_form(
+            step_id="proxy",
+            description_placeholders={"address": self._address},
             errors=errors,
         )
 
@@ -175,6 +243,9 @@ class OneTouchConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors={"base": error},
             )
 
+        return self._finish()
+
+    def _finish(self) -> ConfigFlowResult:
         if self.source == SOURCE_RECONFIGURE:
             return self.async_update_reload_and_abort(
                 self._get_reconfigure_entry(), data_updates={CONF_ADAPTER: self._adapter}

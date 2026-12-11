@@ -1,27 +1,31 @@
 """Publish the last glucose result received from the meter."""
 
 import asyncio
+from datetime import datetime
 import logging
 from time import monotonic
 from zoneinfo import ZoneInfo
 
 from bleak.exc import BleakError
-from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
 
 from homeassistant.components import bluetooth
 from homeassistant.components.sensor import (
     RestoreSensor,
     SensorDeviceClass,
+    SensorEntity,
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS, UnitOfBloodGlucoseConcentration
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH, DeviceInfo
+from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util.dt import parse_datetime
 
+from .client import async_read_latest
 from .const import CONF_ADAPTER, DOMAIN
-from .protocol import NOTIFY_UUID, WRITE_UUID, OneTouchProtocol, ProtocolError
+from .protocol import ProtocolError
 
 _LOGGER = logging.getLogger(__name__)
 _SYNC_INTERVAL = 30
@@ -32,8 +36,9 @@ _RETRY_INTERVAL = 5
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    """Set up a sensor for the configured meter."""
-    async_add_entities([OneTouchGlucoseSensor(entry)])
+    """Set up glucose and measurement time for the configured meter."""
+    glucose = OneTouchGlucoseSensor(entry)
+    async_add_entities([glucose, OneTouchMeasurementTime(glucose)])
 
 
 class OneTouchGlucoseSensor(RestoreSensor):
@@ -52,6 +57,8 @@ class OneTouchGlucoseSensor(RestoreSensor):
         self._address: str = entry.data[CONF_ADDRESS]
         self._adapter: str | None = entry.data.get(CONF_ADAPTER)
         self._attr_unique_id = f"{self._address}_glucose"
+        self.measurement_signal = f"{DOMAIN}_{entry.entry_id}_measurement"
+        self.measured_at: datetime | None = None
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._address)},
             connections={(CONNECTION_BLUETOOTH, self._address)},
@@ -75,6 +82,9 @@ class OneTouchGlucoseSensor(RestoreSensor):
                 for key in ("measured_at", "record_id")
                 if key in state.attributes
             }
+            if measured_at := self._attr_extra_state_attributes.get("measured_at"):
+                self.measured_at = parse_datetime(measured_at)
+                async_dispatcher_send(self.hass, self.measurement_signal)
 
         self.async_on_remove(
             bluetooth.async_register_advertisement_callback(
@@ -121,29 +131,7 @@ class OneTouchGlucoseSensor(RestoreSensor):
             if device is None:
                 return
 
-            async with asyncio.timeout(45):
-                client = await establish_connection(
-                    BleakClientWithServiceCache, device, device.name or "OneTouch",
-                    max_attempts=1,
-                )
-                try:
-                    write_characteristic = client.services.get_characteristic(WRITE_UUID)
-                    if write_characteristic is None:
-                        raise ProtocolError("OneTouch write characteristic is missing")
-
-                    async def write(data: bytes) -> None:
-                        await client.write_gatt_char(
-                            write_characteristic,
-                            data,
-                            response="write-without-response"
-                            not in write_characteristic.properties,
-                        )
-
-                    protocol = OneTouchProtocol(write)
-                    await client.start_notify(NOTIFY_UUID, protocol.notification)
-                    reading = await protocol.latest_reading()
-                finally:
-                    await client.disconnect()
+            reading = await async_read_latest(device)
         except (BleakError, ProtocolError, TimeoutError, OSError) as exc:
             self._next_sync = monotonic() + _RETRY_INTERVAL
             message = str(exc) or type(exc).__name__
@@ -170,4 +158,32 @@ class OneTouchGlucoseSensor(RestoreSensor):
             return
         self._attr_native_value = value
         self._attr_extra_state_attributes = attributes
+        self.measured_at = measured_at
         self.async_write_ha_state()
+        async_dispatcher_send(self.hass, self.measurement_signal)
+
+
+class OneTouchMeasurementTime(SensorEntity):
+    """Expose the actual reading time as a timestamp on the dashboard."""
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_translation_key = "measurement_time"
+
+    def __init__(self, glucose: OneTouchGlucoseSensor) -> None:
+        self._glucose = glucose
+        self._attr_unique_id = f"{glucose.unique_id}_measurement_time"
+        self._attr_device_info = glucose.device_info
+
+    @property
+    def native_value(self) -> datetime | None:
+        return self._glucose.measured_at
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, self._glucose.measurement_signal, self.async_write_ha_state
+            )
+        )

@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "Select your glucose meter",
-        "description": "Turn on the meter near the Home Assistant server. Select a detected OneTouch or choose MAC to enter the address manually.",
+        "description": "Turn on the meter near the Bluetooth receiver. Select a detected OneTouch or choose MAC to enter the address manually.",
         "data": {"address": "Glucose meter"}
       },
       "manual": {
@@ -14,7 +14,16 @@
       },
       "confirm": {
         "title": "Connect OneTouch",
-        "description": "Turn on {name} near the server and check for the Bluetooth icon on its screen. The meter may display a PIN after you confirm."
+        "description": "Turn on {name} near the Bluetooth receiver and check for the Bluetooth icon on its screen. The meter may display a PIN when pairing with a local adapter."
+      },
+      "adapter": {
+        "title": "Select a Bluetooth receiver",
+        "description": "Choose the adapter or proxy near the place where you usually take readings.",
+        "data": {"adapter": "Bluetooth receiver"}
+      },
+      "proxy": {
+        "title": "Test reading through the Bluetooth proxy",
+        "description": "Bond meter {address} to the selected proxy once using the integration README. Turn on the meter near the proxy and submit to test the connection."
       },
       "passkey": {
         "title": "Enter the PIN on your meter",
@@ -26,8 +35,8 @@
     "error": {
       "invalid_address": "Enter a MAC address such as AA:BB:CC:DD:EE:FF.",
       "invalid_pin": "Enter exactly six digits.",
-      "not_found": "The meter is out of reach. Turn it on near the server and try again.",
-      "local_adapter_required": "Pairing requires a local Bluetooth adapter on the Home Assistant server.",
+      "not_found": "The meter is out of reach. Turn it on near the Bluetooth receiver and try again.",
+      "proxy_read_failed": "The proxy could not read the meter. Check that the proxy is active, bonded to the meter, and within range.",
       "pairing_failed": "Pairing failed. Turn on the meter near the server and try again.",
       "pairing_timeout": "The PIN expired. Confirm the connection again for a new code."
     },
@@ -37,5 +46,10 @@
       "reconfigure_successful": "The meter connection was updated."
     }
   },
-  "entity": {"sensor": {"glucose": {"name": "Glucose"}}}
+  "entity": {
+    "sensor": {
+      "glucose": {"name": "Glucose"},
+      "measurement_time": {"name": "Last measurement time"}
+    }
+  }
 }
