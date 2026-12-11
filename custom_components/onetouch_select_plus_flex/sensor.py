@@ -20,11 +20,13 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .const import CONF_ADAPTER, DOMAIN
 from .protocol import NOTIFY_UUID, WRITE_UUID, OneTouchProtocol, ProtocolError
 
 _LOGGER = logging.getLogger(__name__)
-_DOMAIN = "onetouch_select_plus_flex"
 _SYNC_INTERVAL = 30
+_WAKE_GAP = 5
+_RETRY_INTERVAL = 5
 
 
 async def async_setup_entry(
@@ -48,14 +50,16 @@ class OneTouchGlucoseSensor(RestoreSensor):
     def __init__(self, entry: ConfigEntry) -> None:
         self._entry = entry
         self._address: str = entry.data[CONF_ADDRESS]
+        self._adapter: str | None = entry.data.get(CONF_ADAPTER)
         self._attr_unique_id = f"{self._address}_glucose"
         self._attr_device_info = DeviceInfo(
-            identifiers={(_DOMAIN, self._address)},
+            identifiers={(DOMAIN, self._address)},
             connections={(CONNECTION_BLUETOOTH, self._address)},
             manufacturer="LifeScan",
             model="OneTouch Select Plus Flex",
             name="OneTouch Select Plus Flex",
         )
+        self._last_seen: float | None = None
         self._next_sync = 0.0
         self._task: asyncio.Task[None] | None = None
         self._last_error: str | None = None
@@ -82,9 +86,16 @@ class OneTouchGlucoseSensor(RestoreSensor):
 
     @callback
     def _async_seen(self, info: bluetooth.BluetoothServiceInfoBleak) -> None:
-        """Start at most one sync at a time."""
+        """Sync immediately after radio silence, or at the normal cadence."""
+        if (
+            not info.connectable
+            or (self._adapter is not None and info.source != self._adapter)
+        ):
+            return
         now = monotonic()
-        if not info.connectable or now < self._next_sync or self._task is not None:
+        waking = self._last_seen is None or now - self._last_seen >= _WAKE_GAP
+        self._last_seen = now
+        if self._task is not None or (not waking and now < self._next_sync):
             return
         self._next_sync = now + _SYNC_INTERVAL
         self._task = self._entry.async_create_background_task(
@@ -94,9 +105,19 @@ class OneTouchGlucoseSensor(RestoreSensor):
     async def _async_sync(self) -> None:
         """Read a result over GATT and publish a state change when it differs."""
         try:
-            device = bluetooth.async_ble_device_from_address(
-                self.hass, self._address, connectable=True
-            )
+            if self._adapter is None:
+                device = bluetooth.async_ble_device_from_address(self.hass, self._address)
+            else:
+                device = next(
+                    (
+                        item.ble_device
+                        for item in bluetooth.async_scanner_devices_by_address(
+                            self.hass, self._address
+                        )
+                        if item.scanner.source == self._adapter
+                    ),
+                    None,
+                )
             if device is None:
                 return
 
@@ -124,12 +145,14 @@ class OneTouchGlucoseSensor(RestoreSensor):
                 finally:
                     await client.disconnect()
         except (BleakError, ProtocolError, TimeoutError, OSError) as exc:
+            self._next_sync = monotonic() + _RETRY_INTERVAL
             message = str(exc) or type(exc).__name__
             if message != self._last_error:
                 _LOGGER.warning("OneTouch Bluetooth sync failed: %s", message)
                 self._last_error = message
             return
         finally:
+            self._last_seen = monotonic()
             self._task = None
 
         self._last_error = None

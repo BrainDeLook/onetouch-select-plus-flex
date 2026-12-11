@@ -1,18 +1,41 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
       "user": {
-        "title": "Добавить глюкометр",
+        "title": "Выберите глюкометр",
+        "description": "Включите глюкометр рядом с сервером Home Assistant. Выберите обнаруженный OneTouch или пункт MAC для ввода адреса вручную.",
+        "data": {"address": "Глюкометр"}
+      },
+      "manual": {
+        "title": "Добавить по Bluetooth-адресу",
         "description": "Укажите адрес глюкометра из сканера Bluetooth LE.",
         "data": {"address": "MAC-адрес"}
       },
       "confirm": {
-        "title": "Обнаружен OneTouch",
-        "description": "Добавить глюкометр с адресом {address}?"
+        "title": "Подключить OneTouch",
+        "description": "Включите {name} рядом с сервером и убедитесь, что на экране есть значок Bluetooth. После подтверждения глюкометр может показать PIN."
+      },
+      "passkey": {
+        "title": "PIN с экрана глюкометра",
+        "description": "Введите шесть цифр, показанных на дисплее OneTouch.",
+        "data": {"pin": "PIN"}
       }
     },
-    "error": {"invalid_address": "Введите MAC-адрес в формате AA:BB:CC:DD:EE:FF."},
-    "abort": {"already_configured": "Этот глюкометр уже добавлен."}
+    "progress": {"pairing": "Подключение к глюкометру. Следите за его экраном."},
+    "error": {
+      "invalid_address": "Введите MAC-адрес в формате AA:BB:CC:DD:EE:FF.",
+      "invalid_pin": "Введите ровно шесть цифр.",
+      "not_found": "Нет сигнала глюкометра. Включите его рядом с сервером и повторите попытку.",
+      "local_adapter_required": "Для сопряжения понадобится локальный Bluetooth-адаптер сервера Home Assistant.",
+      "pairing_failed": "Сопряжение не удалось. Включите глюкометр рядом с сервером и попробуйте ещё раз.",
+      "pairing_timeout": "Время ввода PIN истекло. Подтвердите подключение снова, чтобы получить новый код."
+    },
+    "abort": {
+      "already_configured": "Этот глюкометр уже добавлен.",
+      "already_in_progress": "Сопряжение этого глюкометра уже запущено.",
+      "reconfigure_successful": "Подключение глюкометра обновлено."
+    }
   },
   "entity": {"sensor": {"glucose": {"name": "Глюкоза"}}}
 }

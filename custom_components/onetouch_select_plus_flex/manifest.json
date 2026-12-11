@@ -3,6 +3,10 @@
   "name": "OneTouch Select Plus Flex",
   "bluetooth": [
     {
+      "local_name": "OneTouch *",
+      "connectable": true
+    },
+    {
       "service_uuid": "af9df7a1-e595-11e3-96b4-0002a5d5c51b",
       "connectable": true
     }
@@ -15,5 +19,5 @@
   "integration_type": "device",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/BrainDeLook/onetouch-select-plus-flex/issues",
-  "version": "0.1.0"
+  "version": "0.2.0"
 }

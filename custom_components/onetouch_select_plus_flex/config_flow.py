@@ -1,57 +1,185 @@
-"""Set up a OneTouch meter using its Bluetooth address."""
+"""Discover a OneTouch meter and pair it in Home Assistant."""
 
+import asyncio
 import re
 
 import voluptuous as vol
 
-from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.components import bluetooth
+from homeassistant.config_entries import SOURCE_RECONFIGURE, ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_ADDRESS
 
+from .const import CONF_ADAPTER, DOMAIN, NAME, SERVICE_UUID
+from .pairing import PairingSession
 
-class OneTouchConfigFlow(ConfigFlow, domain="onetouch_select_plus_flex"):
+_MANUAL = "manual"
+_PIN = "pin"
+
+
+class OneTouchConfigFlow(ConfigFlow, domain=DOMAIN):
     """Configure one entry per meter."""
 
     VERSION = 1
 
+    def __init__(self) -> None:
+        self._address: str
+        self._meter_name = NAME
+        self._adapter: str
+        self._pairing: PairingSession
+        self._pair_task: asyncio.Task[str | None] | None = None
+        self._progress: asyncio.Task[None]
+
     async def async_step_user(
         self, user_input: dict[str, str] | None = None
     ) -> ConfigFlowResult:
-        """Accept a MAC from a BLE scan if automatic discovery is unavailable."""
-        errors = {}
+        """List nearby OneTouch meters without requiring a MAC address."""
+        meters = {
+            info.address: f"{info.name} ({info.address})"
+            for info in bluetooth.async_discovered_service_info(self.hass)
+            if (
+                info.name.casefold().startswith("onetouch ")
+                or SERVICE_UUID in info.service_uuids
+            )
+            and not self.hass.config_entries.async_entry_for_domain_unique_id(
+                DOMAIN, info.address.upper()
+            )
+        }
         if user_input is not None:
-            address = user_input[CONF_ADDRESS].strip().upper()
-            if re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", address):
-                await self.async_set_unique_id(address)
-                self._abort_if_unique_id_configured()
-                return self.async_create_entry(
-                    title="OneTouch Select Plus Flex", data={CONF_ADDRESS: address}
-                )
-            errors[CONF_ADDRESS] = "invalid_address"
+            address = user_input[CONF_ADDRESS]
+            if address == _MANUAL:
+                return await self.async_step_manual()
+            if address in meters:
+                return await self._select_meter(address, meters[address])
 
         return self.async_show_form(
             step_id="user",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_ADDRESS, default=next(iter(meters), _MANUAL)
+                    ): vol.In(meters | {_MANUAL: "MAC"})
+                }
+            ),
+        )
+
+    async def async_step_manual(
+        self, user_input: dict[str, str] | None = None
+    ) -> ConfigFlowResult:
+        """Accept a Bluetooth address if local discovery does not show a name."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            address = user_input[CONF_ADDRESS].strip().upper()
+            if re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", address):
+                return await self._select_meter(address, address)
+            errors[CONF_ADDRESS] = "invalid_address"
+        return self.async_show_form(
+            step_id="manual",
             data_schema=vol.Schema({vol.Required(CONF_ADDRESS): str}),
             errors=errors,
         )
 
     async def async_step_bluetooth(
-        self, discovery_info: BluetoothServiceInfoBleak
+        self, discovery_info: bluetooth.BluetoothServiceInfoBleak
     ) -> ConfigFlowResult:
-        """Offer to configure a meter advertising the OneTouch service."""
-        self._address = discovery_info.address.upper()
+        """Offer setup for a discovered meter."""
+        self.context["title_placeholders"] = {"name": discovery_info.name}
+        return await self._select_meter(discovery_info.address, discovery_info.name)
+
+    async def _select_meter(self, address: str, display_name: str) -> ConfigFlowResult:
+        self._address = address.upper()
+        self._meter_name = display_name
         await self.async_set_unique_id(self._address)
         self._abort_if_unique_id_configured()
+        return await self.async_step_confirm()
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, str] | None = None
+    ) -> ConfigFlowResult:
+        """Pair an existing meter again without replacing its entry."""
+        entry = self._get_reconfigure_entry()
+        self._address = entry.data[CONF_ADDRESS]
+        self._meter_name = entry.title
         return await self.async_step_confirm()
 
     async def async_step_confirm(
         self, user_input: dict[str, str] | None = None
     ) -> ConfigFlowResult:
-        """Confirm the discovered meter."""
+        """Wait for the user to put the meter in reach before connecting."""
+        errors = {}
         if user_input is not None:
-            return self.async_create_entry(
-                title="OneTouch Select Plus Flex", data={CONF_ADDRESS: self._address}
+            scanners = bluetooth.async_scanner_devices_by_address(
+                self.hass, self._address
             )
+            for scanner_device in scanners:
+                # Remote Bluetooth proxies expose different BLEDevice details.
+                details = scanner_device.ble_device.details
+                if (
+                    isinstance(details, dict)
+                    and isinstance(path := details.get("path"), str)
+                    and path.startswith("/org/bluez/")
+                ):
+                    self._adapter = scanner_device.scanner.source
+                    self._pairing = PairingSession(path)
+                    self._pair_task = self.hass.async_create_background_task(
+                        self._pairing.pair(), "Pair OneTouch glucose meter"
+                    )
+                    self._progress = self.hass.async_create_background_task(
+                        self._pairing.wait_until_ready(), "Wait for OneTouch PIN"
+                    )
+                    return await self.async_step_pair()
+            errors["base"] = "local_adapter_required" if scanners else "not_found"
+
         return self.async_show_form(
-            step_id="confirm", description_placeholders={"address": self._address}
+            step_id="confirm",
+            description_placeholders={"name": self._meter_name},
+            errors=errors,
+        )
+
+    async def async_step_pair(
+        self, user_input: dict[str, str] | None = None
+    ) -> ConfigFlowResult:
+        """Advance to the PIN form as soon as the meter requests a PIN."""
+        if self._progress.done():
+            return self.async_show_progress_done(next_step_id="passkey")
+        return self.async_show_progress(
+            step_id="pair", progress_action="pairing", progress_task=self._progress
+        )
+
+    async def async_step_passkey(
+        self, user_input: dict[str, str] | None = None
+    ) -> ConfigFlowResult:
+        """Send the PIN and finish only after BlueZ confirms pairing."""
+        task = self._pair_task
+        assert task is not None
+        errors: dict[str, str] = {}
+        if not task.done():
+            if user_input is not None:
+                pin = user_input[_PIN].strip()
+                if re.fullmatch(r"[0-9]{6}", pin):
+                    self._pairing.submit(int(pin))
+                    await task
+                else:
+                    errors[_PIN] = "invalid_pin"
+            if not task.done():
+                return self.async_show_form(
+                    step_id="passkey",
+                    data_schema=vol.Schema({vol.Required(_PIN): str}),
+                    errors=errors,
+                )
+
+        if error := task.result():
+            self._pair_task = None
+            return self.async_show_form(
+                step_id="confirm",
+                description_placeholders={"name": self._meter_name},
+                errors={"base": error},
+            )
+
+        if self.source == SOURCE_RECONFIGURE:
+            return self.async_update_reload_and_abort(
+                self._get_reconfigure_entry(), data_updates={CONF_ADAPTER: self._adapter}
+            )
+        return self.async_create_entry(
+            title=NAME,
+            data={CONF_ADDRESS: self._address, CONF_ADAPTER: self._adapter},
         )

@@ -1,18 +1,41 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
       "user": {
-        "title": "Add glucose meter",
+        "title": "Select your glucose meter",
+        "description": "Turn on the meter near the Home Assistant server. Select a detected OneTouch or choose MAC to enter the address manually.",
+        "data": {"address": "Glucose meter"}
+      },
+      "manual": {
+        "title": "Add by Bluetooth address",
         "description": "Enter the meter's address from a Bluetooth LE scanner.",
         "data": {"address": "MAC address"}
       },
       "confirm": {
-        "title": "OneTouch discovered",
-        "description": "Add the meter at {address}?"
+        "title": "Connect OneTouch",
+        "description": "Turn on {name} near the server and check for the Bluetooth icon on its screen. The meter may display a PIN after you confirm."
+      },
+      "passkey": {
+        "title": "Enter the PIN on your meter",
+        "description": "Enter the six digits displayed on the OneTouch screen.",
+        "data": {"pin": "PIN"}
       }
     },
-    "error": {"invalid_address": "Enter a MAC address such as AA:BB:CC:DD:EE:FF."},
-    "abort": {"already_configured": "This meter is already configured."}
+    "progress": {"pairing": "Connecting to the meter. Watch its screen for a PIN."},
+    "error": {
+      "invalid_address": "Enter a MAC address such as AA:BB:CC:DD:EE:FF.",
+      "invalid_pin": "Enter exactly six digits.",
+      "not_found": "The meter is out of reach. Turn it on near the server and try again.",
+      "local_adapter_required": "Pairing requires a local Bluetooth adapter on the Home Assistant server.",
+      "pairing_failed": "Pairing failed. Turn on the meter near the server and try again.",
+      "pairing_timeout": "The PIN expired. Confirm the connection again for a new code."
+    },
+    "abort": {
+      "already_configured": "This meter is already configured.",
+      "already_in_progress": "Pairing is already in progress for this meter.",
+      "reconfigure_successful": "The meter connection was updated."
+    }
   },
   "entity": {"sensor": {"glucose": {"name": "Glucose"}}}
 }
