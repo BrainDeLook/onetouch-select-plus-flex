@@ -1,0 +1,18 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add glucose meter",
+        "description": "Enter the meter's address from a Bluetooth LE scanner.",
+        "data": {"address": "MAC address"}
+      },
+      "confirm": {
+        "title": "OneTouch discovered",
+        "description": "Add the meter at {address}?"
+      }
+    },
+    "error": {"invalid_address": "Enter a MAC address such as AA:BB:CC:DD:EE:FF."},
+    "abort": {"already_configured": "This meter is already configured."}
+  },
+  "entity": {"sensor": {"glucose": {"name": "Glucose"}}}
+}

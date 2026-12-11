@@ -1,0 +1,18 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Добавить глюкометр",
+        "description": "Укажите адрес глюкометра из сканера Bluetooth LE.",
+        "data": {"address": "MAC-адрес"}
+      },
+      "confirm": {
+        "title": "Обнаружен OneTouch",
+        "description": "Добавить глюкометр с адресом {address}?"
+      }
+    },
+    "error": {"invalid_address": "Введите MAC-адрес в формате AA:BB:CC:DD:EE:FF."},
+    "abort": {"already_configured": "Этот глюкометр уже добавлен."}
+  },
+  "entity": {"sensor": {"glucose": {"name": "Глюкоза"}}}
+}
