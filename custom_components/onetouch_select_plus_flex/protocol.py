@@ -8,12 +8,12 @@ import asyncio
 from binascii import crc_hqx
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timedelta
 from struct import unpack_from
 
 WRITE_UUID = "af9df7a2-e595-11e3-96b4-0002a5d5c51b"
 NOTIFY_UUID = "af9df7a3-e595-11e3-96b4-0002a5d5c51b"
-METER_EPOCH = 946684799
+METER_EPOCH = datetime(2000, 1, 1)
 MAX_RECORDS = 500
 RECORDS_TO_CHECK = 15
 
@@ -33,8 +33,28 @@ class Reading:
     @property
     def local_time(self) -> datetime:
         """Return the meter's wall clock time without a time zone."""
-        return datetime.fromtimestamp(self.meter_seconds + METER_EPOCH, tz=UTC).replace(
-            tzinfo=None
+        return METER_EPOCH + timedelta(seconds=self.meter_seconds)
+
+    @property
+    def key(self) -> str:
+        """Identify a record even when the 16-bit counter wraps."""
+        return f"{self.record_id}:{self.meter_seconds}:{self.mg_dl}"
+
+
+@dataclass(frozen=True)
+class MeterRecord:
+    """A stored record and its verified status from the read-by-ID reply."""
+
+    reading: Reading
+    flags: bytes | None
+
+    @property
+    def usable(self) -> bool:
+        return (
+            self.flags is not None
+            and not any(self.flags)
+            and self.reading.meter_seconds > 0
+            and 20 <= self.reading.mg_dl <= 600
         )
 
 
@@ -94,26 +114,64 @@ class OneTouchProtocol:
             raise ProtocolError("Unexpected OneTouch payload size")
         return payload
 
-    async def latest_reading(self) -> Reading | None:
-        """Read the newest supported blood sample, ignoring invalid records."""
-        payload = await self._read(b"\x27\x00", 2)
-        count = int.from_bytes(payload, "little")
-        if count == 0:
-            return None
+    async def record_count(self) -> int:
+        """Read the number of records available by index."""
+        count = int.from_bytes(await self._read(b"\x27\x00", 2), "little")
         if count > MAX_RECORDS:
             raise ProtocolError("Invalid OneTouch stored record count")
+        return count
 
-        payload = await self._read(b"\x0a\x02\x06", 4)
-        latest_id = int.from_bytes(payload, "little")
+    async def latest_id(self) -> int:
+        """Read the meter's record counter."""
+        return int.from_bytes(await self._read(b"\x0a\x02\x06", 4), "little")
+
+    async def read_by_index(self, index: int) -> Reading:
+        """Read the record at a position in the meter's memory, newest first."""
+        payload = await self._read(
+            b"\x31\x02" + index.to_bytes(2, "little") + b"\x00", 16
+        )
+        returned_index, record_id, seconds, value = unpack_from("<HxHIH", payload)
+        if returned_index != index:
+            raise ProtocolError("OneTouch returned a different record index")
+        # These replies also contain model-specific metadata. Use read-by-ID
+        # for status: the last five bytes here differ even on normal readings.
+        return Reading(record_id, value, seconds)
+
+    async def read_by_id(self, record_id: int) -> MeterRecord | None:
+        """Read a record along with its five status bytes."""
+        payload = await self._read(
+            b"\xb3" + record_id.to_bytes(2, "little"), 11, allow_empty=True
+        )
+        if not payload:
+            return None
+        meter_seconds, mg_dl = unpack_from("<IH", payload)
+        return MeterRecord(Reading(record_id, mg_dl, meter_seconds), payload[6:])
+
+    async def read_clock(self) -> datetime:
+        """Read the device clock without changing it."""
+        seconds = int.from_bytes(await self._read(b"\x20\x02", 4), "little")
+        return METER_EPOCH + timedelta(seconds=seconds)
+
+    async def set_clock(self, local_time: datetime) -> None:
+        """Set the meter clock from a local wall-clock timestamp."""
+        seconds = int((local_time - METER_EPOCH).total_seconds())
+        await self._read(b"\x20\x01" + seconds.to_bytes(4, "little"), 0)
+
+    async def read_limits(self) -> tuple[int, int]:
+        """Read the low and high range settings in the meter's wire units."""
+        low = await self._read(b"\x0a\x02\x09", 4)
+        high = await self._read(b"\x0a\x02\x0a", 4)
+        return int.from_bytes(low[:2], "little"), int.from_bytes(high[:2], "little")
+
+    async def latest_reading(self) -> Reading | None:
+        """Read the newest supported blood sample, ignoring invalid records."""
+        count = await self.record_count()
+        if not count:
+            return None
+        latest_id = await self.latest_id()
         for offset in range(min(count, RECORDS_TO_CHECK)):
             record_id = (latest_id - offset) & 0xFFFF
-            payload = await self._read(
-                b"\xb3" + record_id.to_bytes(2, "little"), 11, allow_empty=True
-            )
-            if payload:
-                meter_seconds, mg_dl = unpack_from("<IH", payload)
-                # The shared LifeScan read-by-ID response carries sample flags
-                # after the value. Only ordinary unflagged measurements qualify.
-                if not any(payload[6:]) and meter_seconds > 0 and 20 <= mg_dl <= 600:
-                    return Reading(record_id, mg_dl, meter_seconds)
+            record = await self.read_by_id(record_id)
+            if record is not None and record.usable:
+                return record.reading
         return None

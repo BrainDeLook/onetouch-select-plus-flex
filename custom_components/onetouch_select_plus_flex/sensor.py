@@ -15,30 +15,31 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_ADDRESS, UnitOfBloodGlucoseConcentration
+from homeassistant.const import EntityCategory, UnitOfBloodGlucoseConcentration
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util.dt import parse_datetime
 
-from .client import async_read_latest
-from .const import CONF_ADAPTER, DOMAIN
+from .client import async_meter, async_read_identification
 from .protocol import ProtocolError
+from .runtime import OneTouchConfigEntry, OneTouchRuntime
 
 _LOGGER = logging.getLogger(__name__)
 _SYNC_INTERVAL = 30
 _WAKE_GAP = 5
 _RETRY_INTERVAL = 5
+_BACKFILL_INTERVAL = 2
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant, entry: OneTouchConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     """Set up glucose and measurement time for the configured meter."""
-    glucose = OneTouchGlucoseSensor(entry)
-    async_add_entities([glucose, OneTouchMeasurementTime(glucose)])
+    glucose = OneTouchGlucoseSensor(entry.runtime_data)
+    async_add_entities(
+        [glucose, OneTouchMeasurementTime(glucose), OneTouchJournalStatus(entry.runtime_data)]
+    )
 
 
 class OneTouchGlucoseSensor(RestoreSensor):
@@ -52,20 +53,14 @@ class OneTouchGlucoseSensor(RestoreSensor):
     _attr_should_poll = False
     _attr_translation_key = "glucose"
 
-    def __init__(self, entry: ConfigEntry) -> None:
-        self._entry = entry
-        self._address: str = entry.data[CONF_ADDRESS]
-        self._adapter: str | None = entry.data.get(CONF_ADAPTER)
+    def __init__(self, runtime: OneTouchRuntime) -> None:
+        self._runtime = runtime
+        self._address = runtime.address
+        self._adapter = runtime.adapter
         self._attr_unique_id = f"{self._address}_glucose"
-        self.measurement_signal = f"{DOMAIN}_{entry.entry_id}_measurement"
+        self.measurement_signal = runtime.signal
         self.measured_at: datetime | None = None
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, self._address)},
-            connections={(CONNECTION_BLUETOOTH, self._address)},
-            manufacturer="LifeScan",
-            model="OneTouch Select Plus Flex",
-            name="OneTouch Select Plus Flex",
-        )
+        self._attr_device_info = runtime.device_info
         self._last_seen: float | None = None
         self._next_sync = 0.0
         self._task: asyncio.Task[None] | None = None
@@ -84,7 +79,8 @@ class OneTouchGlucoseSensor(RestoreSensor):
             }
             if measured_at := self._attr_extra_state_attributes.get("measured_at"):
                 self.measured_at = parse_datetime(measured_at)
-                async_dispatcher_send(self.hass, self.measurement_signal)
+        self._apply_latest()
+        async_dispatcher_send(self.hass, self.measurement_signal)
 
         self.async_on_remove(
             bluetooth.async_register_advertisement_callback(
@@ -108,59 +104,62 @@ class OneTouchGlucoseSensor(RestoreSensor):
         if self._task is not None or (not waking and now < self._next_sync):
             return
         self._next_sync = now + _SYNC_INTERVAL
-        self._task = self._entry.async_create_background_task(
+        self._task = self._runtime.entry.async_create_background_task(
             self.hass, self._async_sync(), "read OneTouch glucose", eager_start=False
         )
 
     async def _async_sync(self) -> None:
-        """Read a result over GATT and publish a state change when it differs."""
+        """Collect a batch and publish the most recently recorded usable reading."""
+        journal = self._runtime.journal
         try:
-            if self._adapter is None:
-                device = bluetooth.async_ble_device_from_address(self.hass, self._address)
-            else:
-                device = next(
-                    (
-                        item.ble_device
-                        for item in bluetooth.async_scanner_devices_by_address(
-                            self.hass, self._address
-                        )
-                        if item.scanner.source == self._adapter
-                    ),
-                    None,
-                )
-            if device is None:
+            if (device := self._runtime.ble_device()) is None:
                 return
+            time_zone = ZoneInfo(self.hass.config.time_zone)
+            try:
+                async with async_meter(device) as (meter, client):
+                    await journal.async_collect(meter, time_zone)
+                    if journal.scan is None:
+                        # Commit original times before an optional clock write.
+                        await journal.async_save()
+                    await self._runtime.async_read_settings(meter, time_zone)
+                    if self._runtime.identity is None:
+                        self._runtime.identity = await async_read_identification(client)
+            except (BleakError, ProtocolError, TimeoutError, OSError) as exc:
+                self._next_sync = monotonic() + _RETRY_INTERVAL
+                message = str(exc) or type(exc).__name__
+                if message != self._last_error:
+                    _LOGGER.warning("OneTouch Bluetooth sync failed: %s", message)
+                    self._last_error = message
+            else:
+                self._last_error = None
+                if journal.scan is not None:
+                    self._next_sync = monotonic() + _BACKFILL_INTERVAL
 
-            reading = await async_read_latest(device)
-        except (BleakError, ProtocolError, TimeoutError, OSError) as exc:
-            self._next_sync = monotonic() + _RETRY_INTERVAL
-            message = str(exc) or type(exc).__name__
-            if message != self._last_error:
-                _LOGGER.warning("OneTouch Bluetooth sync failed: %s", message)
-                self._last_error = message
-            return
+            await journal.async_save()
+            if self._apply_latest():
+                self.async_write_ha_state()
+            async_dispatcher_send(self.hass, self.measurement_signal)
         finally:
             self._last_seen = monotonic()
             self._task = None
 
-        self._last_error = None
-        if reading is None:
-            return
-        measured_at = reading.local_time.replace(
-            tzinfo=ZoneInfo(self.hass.config.time_zone)
-        )
+    @callback
+    def _apply_latest(self) -> bool:
+        if (item := self._runtime.journal.latest) is None:
+            return False
+        reading = item.record.reading
+        measured_at = item.measured_at
         value = round(reading.mg_dl / 18.0182, 1)
         attributes = {
             "measured_at": measured_at.isoformat(),
             "record_id": reading.record_id,
         }
         if self.native_value == value and self.extra_state_attributes == attributes:
-            return
+            return False
         self._attr_native_value = value
         self._attr_extra_state_attributes = attributes
         self.measured_at = measured_at
-        self.async_write_ha_state()
-        async_dispatcher_send(self.hass, self.measurement_signal)
+        return True
 
 
 class OneTouchMeasurementTime(SensorEntity):
@@ -185,5 +184,47 @@ class OneTouchMeasurementTime(SensorEntity):
         self.async_on_remove(
             async_dispatcher_connect(
                 self.hass, self._glucose.measurement_signal, self.async_write_ha_state
+            )
+        )
+
+
+class OneTouchJournalStatus(SensorEntity):
+    """Expose archive progress and read-only meter settings."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_translation_key = "journal_status"
+
+    def __init__(self, runtime: OneTouchRuntime) -> None:
+        self._runtime = runtime
+        self._attr_unique_id = f"{runtime.address}_journal_status"
+        self._attr_device_info = runtime.device_info
+
+    @property
+    def native_value(self) -> int:
+        return len(self._runtime.journal.records)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, int | float | str | None]:
+        runtime = self._runtime
+        scan = runtime.journal.scan
+        completed = runtime.journal.completed
+        limits = runtime.range_mg_dl
+        return {
+            "meter_records": scan.snapshot.count if scan else completed.count if completed else None,
+            "remaining_in_snapshot": scan.snapshot.count - scan.index if scan else 0,
+            "clock_offset_seconds": runtime.clock_offset,
+            "last_clock_sync": runtime.last_clock_sync.isoformat() if runtime.last_clock_sync else None,
+            "range_low_mg_dl": limits[0] if limits else None,
+            "range_high_mg_dl": limits[1] if limits else None,
+            **(runtime.identity or {}),
+        }
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, self._runtime.signal, self.async_write_ha_state
             )
         )

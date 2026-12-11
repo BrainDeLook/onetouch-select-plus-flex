@@ -49,7 +49,10 @@
   "entity": {
     "sensor": {
       "glucose": {"name": "Glucose"},
-      "measurement_time": {"name": "Last measurement time"}
-    }
+      "measurement_time": {"name": "Last measurement time"},
+      "journal_status": {"name": "Archived records"}
+    },
+    "calendar": {"measurement_history": {"name": "Measurement history"}},
+    "switch": {"sync_clock": {"name": "Automatic clock sync"}}
   }
 }

@@ -73,7 +73,7 @@ class MeterReplay(unittest.IsolatedAsyncioTestCase):
         ])
         reading = await meter.latest_reading()
         self.assertEqual(reading, protocol.Reading(9, 168, 1))
-        self.assertEqual(reading.local_time, datetime(2000, 1, 1))
+        self.assertEqual(reading.local_time, datetime(2000, 1, 1, 0, 0, 1))
 
     async def test_invalid_crc(self):
         corrupted = response(b"\x00\x00")[:-1] + b"\x00"
@@ -84,3 +84,26 @@ class MeterReplay(unittest.IsolatedAsyncioTestCase):
         ])
         with self.assertRaisesRegex(protocol.ProtocolError, "Invalid OneTouch response frame"):
             await meter.latest_reading()
+
+    async def test_indexed_record_has_separate_flags(self):
+        frame = response(pack("<HxHIH5s", 0, 9, 15, 168, bytes.fromhex("0000d70a00")))
+        meter = self.replay([
+            (bytes.fromhex("01 02 0c 00 04 31 02 00 00 00 03 a9 55"),
+             [b"\x81", b"\x02" + frame[:19]]),
+            (b"\x82", [b"\x41" + frame[19:]]),
+            (b"\x81", []),
+        ])
+        self.assertEqual(await meter.read_by_index(0), protocol.Reading(9, 168, 15))
+
+    async def test_set_clock_ack_and_read_back(self):
+        meter = self.replay([
+            (bytes.fromhex("01 02 0d 00 04 20 01 01 00 00 00 03 8e 42"),
+             [b"\x81", b"\x01" + bytes.fromhex("02 08 00 04 06 03 78 c1")]),
+            (b"\x81", []),
+            (bytes.fromhex("01 02 09 00 04 20 02 03 f9 c3"),
+             [b"\x81", b"\x01" + response(pack("<I", 1))]),
+            (b"\x81", []),
+        ])
+        now = datetime(2000, 1, 1, 0, 0, 1)
+        await meter.set_clock(now)
+        self.assertEqual(await meter.read_clock(), now)
