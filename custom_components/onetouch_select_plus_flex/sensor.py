@@ -16,7 +16,12 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import EntityCategory, UnitOfBloodGlucoseConcentration
+from homeassistant.const import (
+    PERCENTAGE,
+    EntityCategory,
+    UnitOfBloodGlucoseConcentration,
+    UnitOfElectricPotential,
+)
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -43,6 +48,23 @@ async def async_setup_entry(
             glucose,
             OneTouchMeasurementTime(glucose),
             OneTouchJournalStatus(entry.runtime_data),
+            OneTouchRecordDiagnostic(entry.runtime_data, SensorEntityDescription(
+                key="battery_voltage",
+                translation_key="battery_voltage",
+                device_class=SensorDeviceClass.VOLTAGE,
+                native_unit_of_measurement=UnitOfElectricPotential.VOLT,
+                suggested_display_precision=3,
+                state_class=SensorStateClass.MEASUREMENT,
+                entity_category=EntityCategory.DIAGNOSTIC,
+            )),
+            OneTouchRecordDiagnostic(entry.runtime_data, SensorEntityDescription(
+                key="battery_level",
+                translation_key="battery_level",
+                device_class=SensorDeviceClass.BATTERY,
+                native_unit_of_measurement=PERCENTAGE,
+                state_class=SensorStateClass.MEASUREMENT,
+                entity_category=EntityCategory.DIAGNOSTIC,
+            )),
             OneTouchRecordDiagnostic(entry.runtime_data, SensorEntityDescription(
                 key="battery_raw",
                 translation_key="battery_raw",
@@ -266,12 +288,18 @@ class OneTouchRecordDiagnostic(SensorEntity):
         self._attr_device_info = runtime.device_info
 
     @property
-    def native_value(self) -> int | str | None:
+    def native_value(self) -> float | str | None:
         item = self._runtime.journal.head
         if item is None:
             return None
+        reading = item.record.reading
+        if self.entity_description.key == "battery_voltage":
+            mv = reading.battery_mv
+            return mv / 1000 if mv is not None else None
+        if self.entity_description.key == "battery_level":
+            return reading.battery_percent
         if self.entity_description.key == "battery_raw":
-            return item.record.reading.battery_raw
+            return reading.battery_raw
         return item.record.status
 
     @property
@@ -286,6 +314,8 @@ class OneTouchRecordDiagnostic(SensorEntity):
         }
         if self.entity_description.key == "battery_raw":
             return {**attributes, "index_extra_hex": reading.index_extra}
+        if self.entity_description.key != "record_status":
+            return {**attributes, "source": "estimated_cr2032"}
         flags = item.record.flags
         return {
             **attributes,

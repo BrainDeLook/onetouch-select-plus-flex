@@ -5,7 +5,7 @@ from homeassistant.core import HomeAssistant
 
 from .runtime import OneTouchConfigEntry, OneTouchRuntime, journal_store
 
-PLATFORMS = [Platform.SENSOR, Platform.CALENDAR, Platform.SWITCH]
+PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.CALENDAR, Platform.SWITCH]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: OneTouchConfigEntry) -> bool:

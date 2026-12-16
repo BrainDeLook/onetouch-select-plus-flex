@@ -9,6 +9,7 @@ from binascii import crc_hqx
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from itertools import pairwise
 from struct import unpack_from
 
 WRITE_UUID = "af9df7a2-e595-11e3-96b4-0002a5d5c51b"
@@ -16,6 +17,9 @@ NOTIFY_UUID = "af9df7a3-e595-11e3-96b4-0002a5d5c51b"
 METER_EPOCH = datetime(2000, 1, 1)
 MAX_RECORDS = 500
 RECORDS_TO_CHECK = 15
+LOW_BATTERY_PERCENT = 20
+# Approximate operating range under meter load, not a manufacturer capacity table.
+_CR2032_CURVE = ((2600, 0), (2800, 20), (2900, 50), (2950, 80), (3000, 100))
 
 
 class ProtocolError(Exception):
@@ -38,6 +42,25 @@ class Reading:
         if self.index_extra is None:
             return None
         return int.from_bytes(bytes.fromhex(self.index_extra)[3:5], "little")
+
+    @property
+    def battery_mv(self) -> int | None:
+        """Interpret the index field only within a plausible CR2032 range."""
+        value = self.battery_raw
+        return value if value is not None and 1800 <= value <= 3400 else None
+
+    @property
+    def battery_percent(self) -> int | None:
+        """Estimate relative battery level at measurement time."""
+        mv = self.battery_mv
+        if mv is None:
+            return None
+        if mv <= _CR2032_CURVE[0][0]:
+            return 0
+        for (lo, start), (hi, end) in pairwise(_CR2032_CURVE):
+            if mv <= hi:
+                return round(start + (mv - lo) * (end - start) / (hi - lo))
+        return 100
 
     @property
     def local_time(self) -> datetime:

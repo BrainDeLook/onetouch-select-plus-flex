@@ -125,3 +125,29 @@ class MeterReplay(unittest.IsolatedAsyncioTestCase):
         now = datetime(2000, 1, 1, 0, 0, 1)
         await meter.set_clock(now)
         self.assertEqual(await meter.read_clock(), now)
+
+
+class BatteryTest(unittest.TestCase):
+    def test_missing_and_implausible_values(self):
+        self.assertIsNone(protocol.Reading(1, 100, 1).battery_percent)
+        for mv in (0, 1799, 3401, 65535):
+            row = protocol.Reading(1, 100, 1, pack("<3xHx", mv).hex())
+            self.assertEqual(row.battery_raw, mv)
+            self.assertIsNone(row.battery_mv)
+            self.assertIsNone(row.battery_percent)
+
+    def test_cr2032_estimates(self):
+        for mv, level in [(2400, 0), (2600, 0), (2714, 11), (2800, 20),
+                          (2850, 35), (2900, 50), (2950, 80), (3100, 100)]:
+            row = protocol.Reading(1, 100, 1, pack("<3xHx", mv).hex())
+            self.assertEqual(row.battery_mv, mv)
+            self.assertEqual(row.battery_percent, level)
+            self.assertEqual(level <= protocol.LOW_BATTERY_PERCENT, mv <= 2800)
+
+    def test_monotonic_bounded_estimate(self):
+        levels = [
+            protocol.Reading(1, 100, 1, pack("<3xHx", mv).hex()).battery_percent
+            for mv in range(1800, 3401)
+        ]
+        self.assertEqual(sorted(levels), levels)
+        self.assertEqual((levels[0], levels[-1]), (0, 100))
