@@ -50,6 +50,8 @@
     "sensor": {
       "glucose": {"name": "Глюкоза"},
       "measurement_time": {"name": "Время последнего замера"},
+      "battery_raw": {"name": "Батарейка (экспериментальное значение)"},
+      "record_status": {"name": "Статус последней записи", "state": {"accepted": "Принята", "flagged": "Есть служебные флаги", "unverified": "Статус не подтверждён", "missing_time": "Нет времени", "out_of_range": "Вне диапазона прибора"}},
       "journal_status": {"name": "Записи в журнале"}
     },
     "calendar": {"measurement_history": {"name": "Журнал измерений"}},

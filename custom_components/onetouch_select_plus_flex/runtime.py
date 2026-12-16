@@ -45,6 +45,8 @@ class OneTouchRuntime:
             model=NAME,
             name=NAME,
         )
+        self.rssi: int | None = None
+        self.last_sync: datetime | None = None
         self.clock_offset: int | None = None
         self.last_clock_sync: datetime | None = None
         self.range_mg_dl: tuple[int, int] | None = None

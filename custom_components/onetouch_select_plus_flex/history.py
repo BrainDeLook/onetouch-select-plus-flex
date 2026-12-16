@@ -60,13 +60,17 @@ class Journal:
         if (data := await self.store.async_load()) is None:
             return
         for item in data["records"]:
-            reading = Reading(**item["reading"])
+            reading = Reading(**item["reading"], index_extra=item.get("index_extra"))
             flags = item["flags"]
             self.records[reading.key] = ArchivedRecord(
                 MeterRecord(reading, bytes.fromhex(flags) if flags is not None else None),
                 datetime.fromisoformat(item["measured_at"]),
             )
         self.latest_key = data["latest_key"]
+        # Revisit the remaining meter memory once for pre-0.5 archives.
+        # Keep the entire archive and latest usable result throughout the scan.
+        if not data.get("indexed_metadata"):
+            return
         if completed := data["completed"]:
             self.completed = Snapshot(**completed)
         if scan := data["scan"]:
@@ -84,9 +88,15 @@ class Journal:
             return
         await self.store.async_save(
             {
+                "indexed_metadata": True,
                 "records": [
                     {
-                        "reading": asdict(item.record.reading),
+                        "reading": {
+                            "record_id": item.record.reading.record_id,
+                            "mg_dl": item.record.reading.mg_dl,
+                            "meter_seconds": item.record.reading.meter_seconds,
+                        },
+                        "index_extra": item.record.reading.index_extra,
                         "flags": item.record.flags.hex() if item.record.flags is not None else None,
                         "measured_at": item.measured_at.isoformat(),
                     }
@@ -98,6 +108,12 @@ class Journal:
             }
         )
         self._dirty = False
+
+    @property
+    def head(self) -> ArchivedRecord | None:
+        """Newest meter entry, including rejected results."""
+        snapshot = self.scan.snapshot if self.scan else self.completed
+        return self.records.get(snapshot.head) if snapshot and snapshot.head else None
 
     @property
     def latest(self) -> ArchivedRecord | None:
@@ -160,7 +176,7 @@ class Journal:
             if item is None or item.record.flags is None:
                 identified = await meter.read_by_id(indexed.record_id)
                 record = (
-                    identified
+                    MeterRecord(indexed, identified.flags)
                     if identified is not None and identified.reading == indexed
                     else MeterRecord(indexed, None)
                 )
@@ -168,6 +184,9 @@ class Journal:
                     record,
                     item.measured_at if item else indexed.local_time.replace(tzinfo=time_zone),
                 )
+                self.records[key] = item
+            elif indexed.index_extra is not None and item.record.reading.index_extra != indexed.index_extra:
+                item = ArchivedRecord(MeterRecord(indexed, item.record.flags), item.measured_at)
                 self.records[key] = item
             if not scan.found_latest and item.record.usable:
                 scan.found_latest = True

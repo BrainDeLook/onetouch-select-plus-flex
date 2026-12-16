@@ -12,6 +12,8 @@ from .const import NAME
 from .protocol import NOTIFY_UUID, WRITE_UUID, OneTouchProtocol, ProtocolError, Reading
 
 _IDENTIFICATION_UUIDS = {
+    "system_id": "2a23",
+    "hardware_version": "2a27",
     "manufacturer": "2a29",
     "model": "2a24",
     "serial_number": "2a25",
@@ -65,6 +67,10 @@ async def async_read_identification(client: BleakClientWithServiceCache) -> dict
         try:
             data = await client.read_gatt_char(characteristic)
         except BleakError:
+            continue
+        if field == "system_id":
+            if len(data) == 8:
+                identity[field] = data.hex()
             continue
         if value := data.decode("utf-8", errors="replace").strip("\x00 "):
             identity[field] = value

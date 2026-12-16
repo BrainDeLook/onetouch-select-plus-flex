@@ -56,6 +56,8 @@ class OneTouchHistoryCalendar(CalendarEntity):
                 summary = f"⚠ OneTouch #{reading.record_id}"
                 flags = record.flags.hex() if record.flags is not None else "unknown"
                 description = f"Status bytes: {flags}\nRaw value: {reading.mg_dl}"
+            if reading.index_extra is not None:
+                description += f"\nIndex metadata: {reading.index_extra}\nRaw field 13–14: {reading.battery_raw}"
             events.append(
                 CalendarEvent(
                     start=start,

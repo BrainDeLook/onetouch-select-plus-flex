@@ -1,7 +1,7 @@
 """Publish the last glucose result received from the meter."""
 
 import asyncio
-from datetime import datetime
+from datetime import UTC, datetime
 import logging
 from time import monotonic
 from zoneinfo import ZoneInfo
@@ -13,6 +13,7 @@ from homeassistant.components.sensor import (
     RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
+    SensorEntityDescription,
     SensorStateClass,
 )
 from homeassistant.const import EntityCategory, UnitOfBloodGlucoseConcentration
@@ -38,7 +39,24 @@ async def async_setup_entry(
     """Set up glucose and measurement time for the configured meter."""
     glucose = OneTouchGlucoseSensor(entry.runtime_data)
     async_add_entities(
-        [glucose, OneTouchMeasurementTime(glucose), OneTouchJournalStatus(entry.runtime_data)]
+        [
+            glucose,
+            OneTouchMeasurementTime(glucose),
+            OneTouchJournalStatus(entry.runtime_data),
+            OneTouchRecordDiagnostic(entry.runtime_data, SensorEntityDescription(
+                key="battery_raw",
+                translation_key="battery_raw",
+                icon="mdi:battery-unknown",
+                entity_category=EntityCategory.DIAGNOSTIC,
+            )),
+            OneTouchRecordDiagnostic(entry.runtime_data, SensorEntityDescription(
+                key="record_status",
+                translation_key="record_status",
+                device_class=SensorDeviceClass.ENUM,
+                options=["accepted", "flagged", "unverified", "missing_time", "out_of_range"],
+                entity_category=EntityCategory.DIAGNOSTIC,
+            )),
+        ]
     )
 
 
@@ -103,6 +121,7 @@ class OneTouchGlucoseSensor(RestoreSensor):
         self._last_seen = now
         if self._task is not None or (not waking and now < self._next_sync):
             return
+        self._runtime.rssi = info.rssi
         self._next_sync = now + _SYNC_INTERVAL
         self._task = self._runtime.entry.async_create_background_task(
             self.hass, self._async_sync(), "read OneTouch glucose", eager_start=False
@@ -132,6 +151,8 @@ class OneTouchGlucoseSensor(RestoreSensor):
                     self._last_error = message
             else:
                 self._last_error = None
+                if journal.scan is None:
+                    self._runtime.last_sync = datetime.now(UTC)
                 if journal.scan is not None:
                     self._next_sync = monotonic() + _BACKFILL_INTERVAL
 
@@ -212,6 +233,8 @@ class OneTouchJournalStatus(SensorEntity):
         completed = runtime.journal.completed
         limits = runtime.range_mg_dl
         return {
+            "last_complete_sync": runtime.last_sync.isoformat() if runtime.last_sync else None,
+            "rssi_dbm": runtime.rssi,
             "meter_records": scan.snapshot.count if scan else completed.count if completed else None,
             "remaining_in_snapshot": scan.snapshot.count - scan.index if scan else 0,
             "clock_offset_seconds": runtime.clock_offset,
@@ -219,6 +242,56 @@ class OneTouchJournalStatus(SensorEntity):
             "range_low_mg_dl": limits[0] if limits else None,
             "range_high_mg_dl": limits[1] if limits else None,
             **(runtime.identity or {}),
+        }
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, self._runtime.signal, self.async_write_ha_state
+            )
+        )
+
+
+class OneTouchRecordDiagnostic(SensorEntity):
+    """Describe the actual head of memory independently of the glucose sensor."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+
+    def __init__(self, runtime: OneTouchRuntime, description: SensorEntityDescription) -> None:
+        self._runtime = runtime
+        self.entity_description = description
+        self._attr_unique_id = f"{runtime.address}_{description.key}"
+        self._attr_device_info = runtime.device_info
+
+    @property
+    def native_value(self) -> int | str | None:
+        item = self._runtime.journal.head
+        if item is None:
+            return None
+        if self.entity_description.key == "battery_raw":
+            return item.record.reading.battery_raw
+        return item.record.status
+
+    @property
+    def extra_state_attributes(self) -> dict[str, int | str | None]:
+        item = self._runtime.journal.head
+        if item is None:
+            return {}
+        reading = item.record.reading
+        attributes = {
+            "record_id": reading.record_id,
+            "measured_at": item.measured_at.isoformat() if reading.meter_seconds else None,
+        }
+        if self.entity_description.key == "battery_raw":
+            return {**attributes, "index_extra_hex": reading.index_extra}
+        flags = item.record.flags
+        return {
+            **attributes,
+            "flags_hex": flags.hex() if flags is not None else None,
+            "status_byte_0": flags[0] if flags is not None else None,
+            "status_word_3_4": int.from_bytes(flags[3:], "little") if flags is not None else None,
         }
 
     async def async_added_to_hass(self) -> None:

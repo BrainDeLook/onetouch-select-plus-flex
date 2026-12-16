@@ -93,7 +93,25 @@ class MeterReplay(unittest.IsolatedAsyncioTestCase):
             (b"\x82", [b"\x41" + frame[19:]]),
             (b"\x81", []),
         ])
-        self.assertEqual(await meter.read_by_index(0), protocol.Reading(9, 168, 15))
+        row = await meter.read_by_index(0)
+        self.assertEqual(row, protocol.Reading(9, 168, 15))
+        self.assertEqual(row.index_extra, "000000d70a00")
+        self.assertEqual(row.battery_raw, 2775)
+        self.assertTrue(protocol.MeterRecord(row, bytes(5)).usable)
+
+    def test_all_status_bytes_exclude_reading(self):
+        row = protocol.Reading(1, 120, 10)
+        for i in range(5):
+            flags = bytearray(5)
+            flags[i] = 1
+            record = protocol.MeterRecord(row, bytes(flags))
+            self.assertEqual(record.status, "flagged")
+            self.assertFalse(record.usable)
+        self.assertEqual(protocol.MeterRecord(row, None).status, "unverified")
+        self.assertEqual(protocol.MeterRecord(protocol.Reading(1, 120, 0), bytes(5)).status, "missing_time")
+        for value in (0, 19, 601):
+            record = protocol.MeterRecord(protocol.Reading(1, value, 10), bytes(5))
+            self.assertEqual(record.status, "out_of_range")
 
     async def test_set_clock_ack_and_read_back(self):
         meter = self.replay([

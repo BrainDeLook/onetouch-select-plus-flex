@@ -136,3 +136,43 @@ class JournalTest(unittest.IsolatedAsyncioTestCase):
         await journal.async_collect(meter, MOSCOW)
         self.assertEqual(len(journal.records), 4)
         self.assertEqual(journal.latest.record, reset_number)
+
+    async def test_old_archive_enrichment_survives_disconnect(self):
+        store = MemoryStore()
+        journal = history.Journal(store)
+        rows = [protocol.MeterRecord(protocol.Reading(i, 100, i), bytes(5)) for i in (3, 2, 1)]
+        await journal.async_collect(ReplayMeter(rows), MOSCOW)
+        await journal.async_save()
+        store.data.pop("indexed_metadata")
+        for item in store.data["records"]:
+            item.pop("index_extra")
+        journal = history.Journal(store)
+        await journal.async_load()
+        self.assertEqual(journal.latest.record.reading.record_id, 3)
+        meter = ReplayMeter([
+            protocol.MeterRecord(protocol.Reading(i, 100, i, "0000009a0a00"), bytes(5))
+            for i in (3, 2)
+        ])
+        meter.fail_index = 1
+        with self.assertRaises(TimeoutError):
+            await journal.async_collect(meter, UTC)
+        await journal.async_save()
+        restored = history.Journal(store)
+        await restored.async_load()
+        self.assertEqual(restored.head.record.reading.battery_raw, 2714)
+        self.assertEqual(restored.head.measured_at.utcoffset(), timedelta(hours=3))
+        meter.fail_index = None
+        await restored.async_collect(meter, UTC)
+        self.assertEqual(len(restored.records), 3)
+        self.assertIsNone(restored.records[rows[-1].reading.key].record.reading.battery_raw)
+        await restored.async_collect(ReplayMeter([]), UTC)
+        self.assertIsNone(restored.head)
+        self.assertEqual(restored.latest.record.reading.record_id, 3)
+
+    async def test_flagged_head_keeps_previous_glucose(self):
+        journal = history.Journal(MemoryStore())
+        good = protocol.MeterRecord(protocol.Reading(5, 120, 50), bytes(5))
+        flagged = protocol.MeterRecord(protocol.Reading(6, 125, 60), bytes.fromhex("0000000100"))
+        await journal.async_collect(ReplayMeter([flagged, good]), UTC)
+        self.assertEqual(journal.head.record.status, "flagged")
+        self.assertEqual(journal.latest.record, good)

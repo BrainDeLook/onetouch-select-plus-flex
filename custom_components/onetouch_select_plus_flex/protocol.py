@@ -7,7 +7,7 @@ and xDrip VerioHelper (matching UART, read-by-ID payload and mg/dL units).
 import asyncio
 from binascii import crc_hqx
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from struct import unpack_from
 
@@ -29,6 +29,15 @@ class Reading:
     record_id: int
     mg_dl: int
     meter_seconds: int
+    # Index-only bytes are absent from B3 responses and do not identify a record.
+    index_extra: str | None = field(default=None, compare=False)
+
+    @property
+    def battery_raw(self) -> int | None:
+        """Uncalibrated field at offsets 13-14 of the 31 02 response."""
+        if self.index_extra is None:
+            return None
+        return int.from_bytes(bytes.fromhex(self.index_extra)[3:5], "little")
 
     @property
     def local_time(self) -> datetime:
@@ -49,13 +58,20 @@ class MeterRecord:
     flags: bytes | None
 
     @property
+    def status(self) -> str:
+        if self.flags is None:
+            return "unverified"
+        if any(self.flags):
+            return "flagged"
+        if not self.reading.meter_seconds:
+            return "missing_time"
+        if not 20 <= self.reading.mg_dl <= 600:
+            return "out_of_range"
+        return "accepted"
+
+    @property
     def usable(self) -> bool:
-        return (
-            self.flags is not None
-            and not any(self.flags)
-            and self.reading.meter_seconds > 0
-            and 20 <= self.reading.mg_dl <= 600
-        )
+        return self.status == "accepted"
 
 
 class OneTouchProtocol:
@@ -135,7 +151,7 @@ class OneTouchProtocol:
             raise ProtocolError("OneTouch returned a different record index")
         # These replies also contain model-specific metadata. Use read-by-ID
         # for status: the last five bytes here differ even on normal readings.
-        return Reading(record_id, value, seconds)
+        return Reading(record_id, value, seconds, (payload[2:3] + payload[11:]).hex())
 
     async def read_by_id(self, record_id: int) -> MeterRecord | None:
         """Read a record along with its five status bytes."""
