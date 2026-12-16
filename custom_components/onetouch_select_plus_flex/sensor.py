@@ -66,12 +66,6 @@ async def async_setup_entry(
                 entity_category=EntityCategory.DIAGNOSTIC,
             )),
             OneTouchRecordDiagnostic(entry.runtime_data, SensorEntityDescription(
-                key="battery_raw",
-                translation_key="battery_raw",
-                icon="mdi:battery-unknown",
-                entity_category=EntityCategory.DIAGNOSTIC,
-            )),
-            OneTouchRecordDiagnostic(entry.runtime_data, SensorEntityDescription(
                 key="record_status",
                 translation_key="record_status",
                 device_class=SensorDeviceClass.ENUM,
@@ -298,8 +292,6 @@ class OneTouchRecordDiagnostic(SensorEntity):
             return mv / 1000 if mv is not None else None
         if self.entity_description.key == "battery_level":
             return reading.battery_percent
-        if self.entity_description.key == "battery_raw":
-            return reading.battery_raw
         return item.record.status
 
     @property
@@ -312,9 +304,14 @@ class OneTouchRecordDiagnostic(SensorEntity):
             "record_id": reading.record_id,
             "measured_at": item.measured_at.isoformat() if reading.meter_seconds else None,
         }
-        if self.entity_description.key == "battery_raw":
-            return {**attributes, "index_extra_hex": reading.index_extra}
-        if self.entity_description.key != "record_status":
+        if self.entity_description.key == "battery_voltage":
+            return {
+                **attributes,
+                "source": "estimated_cr2032",
+                "battery_raw": reading.battery_raw,
+                "index_extra_hex": reading.index_extra,
+            }
+        if self.entity_description.key == "battery_level":
             return {**attributes, "source": "estimated_cr2032"}
         flags = item.record.flags
         return {

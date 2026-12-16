@@ -2,6 +2,7 @@
 
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 
 from .runtime import OneTouchConfigEntry, OneTouchRuntime, journal_store
 
@@ -14,6 +15,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: OneTouchConfigEntry) -> 
     await runtime.journal.async_load()
     entry.runtime_data = runtime
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # Versions 0.5 and 0.6 exposed the raw voltage field as a separate entity.
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if entity.unique_id == f"{runtime.address}_battery_raw":
+            registry.async_remove(entity.entity_id)
     return True
 
 

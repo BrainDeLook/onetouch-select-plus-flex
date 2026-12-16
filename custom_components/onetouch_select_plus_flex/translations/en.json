@@ -52,7 +52,6 @@
       "measurement_time": {"name": "Last measurement time"},
       "battery_voltage": {"name": "Estimated battery voltage"},
       "battery_level": {"name": "Estimated battery level"},
-      "battery_raw": {"name": "Battery (experimental raw value)"},
       "record_status": {"name": "Latest record status", "state": {"accepted": "Accepted", "flagged": "Status flags present", "unverified": "Unverified", "missing_time": "Missing time", "out_of_range": "Outside meter range"}},
       "journal_status": {"name": "Archived records"}
     },
