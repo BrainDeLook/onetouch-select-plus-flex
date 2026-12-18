@@ -4,7 +4,6 @@ import asyncio
 from datetime import UTC, datetime
 import logging
 from time import monotonic
-from zoneinfo import ZoneInfo
 
 from bleak.exc import BleakError
 
@@ -25,7 +24,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.util.dt import parse_datetime
+from homeassistant.util import dt as dt_util
 
 from .client import async_meter, async_read_identification
 from .protocol import ProtocolError
@@ -112,7 +111,7 @@ class OneTouchGlucoseSensor(RestoreSensor):
                 if key in state.attributes
             }
             if measured_at := self._attr_extra_state_attributes.get("measured_at"):
-                self.measured_at = parse_datetime(measured_at)
+                self.measured_at = dt_util.parse_datetime(measured_at)
         self._apply_latest()
         async_dispatcher_send(self.hass, self.measurement_signal)
 
@@ -149,8 +148,10 @@ class OneTouchGlucoseSensor(RestoreSensor):
         try:
             if (device := self._runtime.ble_device()) is None:
                 return
-            time_zone = ZoneInfo(self.hass.config.time_zone)
             try:
+                time_zone = await dt_util.async_get_time_zone(self.hass.config.time_zone)
+                if time_zone is None:
+                    raise ProtocolError("Unable to resolve Home Assistant time zone")
                 async with async_meter(device) as (meter, client):
                     await journal.async_collect(meter, time_zone)
                     if journal.scan is None:
